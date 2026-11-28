@@ -1333,7 +1333,7 @@ static void log_lcd_suspects(void) {
 }
 #endif
 
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && EPD_DIRECT_PHASE_DMA
+#if EPD_DIRECT_PHASE_DMA && (defined(CONFIG_IDF_TARGET_ESP32S3) || EPD_S31_PRODUCER_PHASE_DMA)
 void epd_lcd_write_phase_row(int row,const uint8_t* data) {
     assert(row >= 0 && row < lcd.display_lines);
     uint8_t* target=lcd.phase_buffer[1-lcd.active_phase]+epd_lcd_row_offset(row,lcd.line_bytes,lcd.dummy_bytes);

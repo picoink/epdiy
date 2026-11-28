@@ -217,13 +217,13 @@ enum EpdDrawError epd_hl_update_area(EpdiyHighlevelState* state, enum EpdDrawMod
     uint32_t ts = esp_timer_get_time() / 1000;
 
     // FIXME: use crop information here, if available
-    EpdRect diff_area = (mode & MODE_GL4_COMPACT ? epd_difference_image_compact : epd_difference_image_cropped)(
+    EpdRect diff_area = epd_difference_for_dirty_rows(
         state->front_fb,
         state->back_fb,
         area,
         state->difference_fb,
         state->dirty_lines,
-        state->dirty_columns
+        state->dirty_columns, (mode & MODE_GL4_COMPACT) != 0
     );
 
     if (diff_area.height == 0 || diff_area.width == 0) {
