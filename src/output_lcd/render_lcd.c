@@ -80,7 +80,8 @@ retrieve_line(RenderContext_t* ctx, uint8_t* buf,volatile int* consumed) {
     return awoken;
 }
 
-static bool IRAM_ATTR retrieve_line_isr(RenderContext_t* ctx,uint8_t* buf) {
+static bool IRAM_ATTR retrieve_line_isr(void* context,uint8_t* buf) {
+    RenderContext_t* ctx = context;
     return retrieve_line(ctx,buf,&ctx->lines_consumed);
 }
 typedef struct {RenderContext_t* ctx;int consumed;} PhaseSource;
@@ -90,7 +91,8 @@ static bool retrieve_prepared_line(void* payload,uint8_t* buf) {
 }
 
 /// start the next frame in the current update cycle
-static void IRAM_ATTR handle_lcd_frame_done(RenderContext_t* ctx) {
+static void IRAM_ATTR handle_lcd_frame_done(void* context) {
+    RenderContext_t* ctx = context;
     epd_lcd_frame_done_cb(NULL, NULL);
     epd_lcd_line_source_cb(NULL, NULL);
 
@@ -147,7 +149,7 @@ static bool start_scan(RenderContext_t* ctx, bool replay) {
         xSemaphoreGive(s_scan_lock);
         return false;
     }
-    epd_lcd_line_source_cb((line_cb_func_t)&retrieve_line_isr, ctx);
+    epd_lcd_line_source_cb(retrieve_line_isr, ctx);
     const bool reuse = replay && epd_lcd_has_phase_buffer();
     if (reuse) {
         // The driver retains the complete wire image. Retire the replayed
@@ -287,7 +289,7 @@ void lcd_do_update(RenderContext_t* ctx) {
         int phase_start_row[NUM_RENDER_THREADS];
         for(int i=0;i<NUM_RENDER_THREADS;++i)
             phase_start_row[i]=atomic_load_explicit(&ctx->line_queues[i].last,memory_order_acquire);
-        epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done,ctx);
+        epd_lcd_frame_done_cb(handle_lcd_frame_done,ctx);
         stage_at=esp_timer_get_time();
         if (!start_scan(ctx,replay)) goto failed;
         start_us+=esp_timer_get_time()-stage_at;
@@ -427,7 +429,8 @@ finished:
 }
 
 __attribute__((optimize("O3"))) static bool IRAM_ATTR
-push_pixels_isr(RenderContext_t* ctx, uint8_t* buf) {
+push_pixels_isr(void* context, uint8_t* buf) {
+    RenderContext_t* ctx = context;
     // Output no-op outside of drawn area
     if (ctx->lines_consumed < ctx->area.y) {
         memset(buf, 0, ctx->display_width / 4);
@@ -487,8 +490,8 @@ void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
     assert(ctx->static_line_buffer != NULL);
 
     push_pixels_populate_line(ctx, color);
-    epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
-    epd_lcd_line_source_cb((line_cb_func_t)&push_pixels_isr, ctx);
+    epd_lcd_frame_done_cb(handle_lcd_frame_done, ctx);
+    epd_lcd_line_source_cb(push_pixels_isr, ctx);
 
     epd_set_mode(1);
     epd_lcd_start_frame(false);

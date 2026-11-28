@@ -129,7 +129,7 @@ static inline int max(int x, int y) {
 #define EPD_LCD_PROBE_D0_TOGGLE 0
 #endif
 #define BOUNCE_BUF_LINES EPD_LCD_PROBE_BOUNCE
-#if defined(CONFIG_IDF_TARGET_ESP32S31) && EPD_LCD_FULL_PHASE
+#if EPD_LCD_FULL_PHASE && (defined(CONFIG_IDF_TARGET_ESP32S31) || (defined(CONFIG_IDF_TARGET_ESP32S3) && EPD_S3_PHASE_DMA))
 #define EPD_DIRECT_PHASE_DMA 1
 #else
 #define EPD_DIRECT_PHASE_DMA 0
@@ -211,6 +211,10 @@ typedef struct {
     size_t num_dma_nodes;
     // DMA channel handle
     gdma_channel_handle_t dma_chan;
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && EPD_DIRECT_PHASE_DMA
+    gdma_dev_t* dma_dev;
+    int dma_channel;
+#endif
     #if defined(CONFIG_IDF_TARGET_ESP32S31)
     axi_dma_dev_t* dma_dev; // 本通道所属的 AXI DMA 寄存器
     int dma_channel; // AXI DMA 组内通道号
@@ -287,8 +291,12 @@ static IRAM_ATTR void lcd_finish_frame_from_isr(bool notify_frame_done) {
 #if EPD_DIRECT_PHASE_DMA
     // EOF is latched with interrupts disabled. It proves DMA consumed the
     // prepared payload; preparing every row alone is not scan completion.
-    lcd.phase_complete = (axi_dma_ll_tx_get_interrupt_status(lcd.dma_dev,
-        lcd.dma_channel, true) & GDMA_LL_EVENT_TX_EOF) != 0;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    const uint32_t raw = gdma_ll_tx_get_interrupt_status(lcd.dma_dev,lcd.dma_channel,true);
+#else
+    const uint32_t raw = axi_dma_ll_tx_get_interrupt_status(lcd.dma_dev,lcd.dma_channel,true);
+#endif
+    lcd.phase_complete = (raw & GDMA_LL_EVENT_TX_EOF) != 0;
 #endif
     lcd_ll_enable_interrupt(lcd.hal.dev, LCD_LL_EVENT_VSYNC_END | LCD_LL_EVENT_TRANS_DONE, false);
     if (lcd.frame_t0_us > 0) {
@@ -700,6 +708,11 @@ static esp_err_t init_dma_trans_link() {
         register_dma_callback_on_irq_core, &callback_result), TAG, "register DMA callback IPC failed");
     ESP_RETURN_ON_ERROR(callback_result, TAG, "register DMA callback failed");
     enable_dma_eof(false);
+    #elif EPD_DIRECT_PHASE_DMA
+    int group;
+    ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(lcd.dma_chan, &group, &lcd.dma_channel),
+                        TAG, "get AHB DMA channel");
+    lcd.dma_dev = GDMA_LL_GET_HW(group);
     #else
     gdma_tx_event_callbacks_t cbs = {
         .on_trans_eof = lcd_rgb_panel_eof_handler,
@@ -1392,6 +1405,8 @@ void IRAM_ATTR epd_lcd_start_frame(bool reuse_phase) {
     #if defined(CONFIG_IDF_TARGET_ESP32S31)
     // 通道复位不清中断；在发布新相状态前显式丢弃停机期间积累的 EOF。
     clear_dma_pending();
+    #elif EPD_DIRECT_PHASE_DMA
+    gdma_ll_tx_clear_interrupt_status(lcd.dma_dev,lcd.dma_channel,UINT32_MAX);
     #endif
 
     lcd.batches = 0;
