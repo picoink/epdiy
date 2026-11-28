@@ -439,7 +439,11 @@ void epd_renderer_init(enum EpdInitOptions options) {
     // 127 usable slots per feeder hold 125 prefilled rows plus scan jitter.
     queue_len = (options & EPD_FEED_QUEUE_64) ? 64 : max(queue_len, 128);
 #if defined(RENDER_METHOD_LCD) && EPD_LCD_FULL_PHASE
+#if EPD_PRODUCER_PHASE_DMA
+    queue_len=2; // Feeder output is stored in the inactive wire image.
+#else
     queue_len = max(queue_len, epd_lcd_phase_queue_capacity(scan_display_height()));
+#endif
 #endif
     ESP_LOGD("epd", "line queue len=%d threads=%d", queue_len, NUM_RENDER_THREADS);
 

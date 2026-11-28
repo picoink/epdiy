@@ -1333,6 +1333,21 @@ static void log_lcd_suspects(void) {
 }
 #endif
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && EPD_DIRECT_PHASE_DMA
+void epd_lcd_write_phase_row(int row,const uint8_t* data) {
+    assert(row >= 0 && row < lcd.display_lines);
+    uint8_t* target=lcd.phase_buffer[1-lcd.active_phase]+epd_lcd_row_offset(row,lcd.line_bytes,lcd.dummy_bytes);
+    memcpy(target,data,lcd.line_bytes);
+    epd_filter_white_border(target,row,lcd.line_bytes,lcd.native_height,
+                            lcd.config.white_border_pixels,border_whitening);
+}
+void epd_lcd_publish_phase(void) {
+    ESP_ERROR_CHECK(esp_cache_msync(lcd.phase_buffer[1-lcd.active_phase],lcd.phase_bytes,
+                                   ESP_CACHE_MSYNC_FLAG_DIR_C2M));
+    lcd.phase_prepared=true;
+}
+#endif
+
 void epd_lcd_prepare_frame(line_cb_func_t source, void* payload) {
 #if EPD_DIRECT_PHASE_DMA
     uint8_t* phase=lcd.phase_buffer[1-lcd.active_phase];

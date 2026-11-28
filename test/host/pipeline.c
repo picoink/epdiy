@@ -101,6 +101,16 @@ static void* scan_run(void* p) {
  if(!atomic_load(&abort_scan) && done)done(done_ctx);
  return 0;
 }
+#if EPD_PRODUCER_PHASE_DMA
+void epd_lcd_write_phase_row(int row, const uint8_t* data) {
+ assert(direct_phase && row>=0 && row<684);
+ memcpy(cached_phase[1-active_phase][row],data,16);
+}
+void epd_lcd_publish_phase(void) {
+ if(scanning)++packing_overlap;
+ phase_prepared=true;
+}
+#endif
 void epd_lcd_prepare_frame(line_cb_func_t read,void* payload) {
  if(scanning)++packing_overlap;
  for(unsigned y=0;y<684;++y)read(payload,cached_phase[1-active_phase][y]);
@@ -201,7 +211,7 @@ int main(void){
  for(int i=0;i<2;++i){ctx.line_queues[i]=lq_init(EPD_LCD_FULL_PHASE ? epd_lcd_phase_queue_capacity(ctx.lines_total):128,16);ctx.feed_done_smphr[i]=xSemaphoreCreateBinary();ctx.feed_space[i]=xSemaphoreCreateBinary();tasks[i]=(struct HostTask){.notify=xSemaphoreCreateBinary(),.ctx=&ctx,.id=i};ctx.feed_tasks[i]=&tasks[i];pthread_create(&tasks[i].thread,0,feed_run,&tasks[i]);}
  // Repeat after both failure types: no old phase, callback, queue, or semaphore can leak.
  int scenarios[]={0,1,0,2,0,0,3,0};
- for(unsigned direct=0;direct<=(EPD_LCD_FULL_PHASE?1:0);++direct) { direct_phase=direct;
+ for(unsigned direct=EPD_PRODUCER_PHASE_DMA;direct<=(EPD_LCD_FULL_PHASE?1:0);++direct) { direct_phase=direct;
  if(direct)for(unsigned i=0;i<2;++i){lq_free(&ctx.line_queues[i]);ctx.line_queues[i]=lq_init(epd_lcd_phase_queue_capacity(ctx.lines_total),16);}
  for(unsigned t=0;t<sizeof(scenarios)/sizeof(*scenarios);++t){
   test_fault=scenarios[t];irq_core=t%2;ctx.error=0;ctx.current_frame=0;epd_metrics_reset();

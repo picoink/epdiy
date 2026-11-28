@@ -242,7 +242,7 @@ void lcd_do_update(RenderContext_t* ctx) {
     ctx->scan_frame=0;
     memset(ctx->line_ready,0,ctx->lines_total);
     for (int row=0;row<ctx->lines_total;++row) {
-        ctx->line_threads[row]=(uint8_t)(row%NUM_RENDER_THREADS);
+        ctx->line_threads[row]=EPD_PRODUCER_PHASE_DMA ? row*NUM_RENDER_THREADS/ctx->lines_total : row%NUM_RENDER_THREADS;
 #if defined(CONFIG_IDF_TARGET_ESP32S31)
         // The DMA/LCD IRQ consumes part of one core's time. Give the other
         // core six extra rows per 32 when preparing alongside the prior scan.
@@ -285,7 +285,10 @@ void lcd_do_update(RenderContext_t* ctx) {
         }
         previous_phase_start=phase_start;
         ctx->scan_frame=k;
-        ctx->lines_consumed=prepared ? ctx->lines_total : 0;
+        ctx->lines_consumed=(prepared || EPD_PRODUCER_PHASE_DMA) ? ctx->lines_total : 0;
+#if EPD_PRODUCER_PHASE_DMA
+        if(!prepared && !replay)epd_lcd_publish_phase();
+#endif
         int phase_start_row[NUM_RENDER_THREADS];
         for(int i=0;i<NUM_RENDER_THREADS;++i)
             phase_start_row[i]=atomic_load_explicit(&ctx->line_queues[i].last,memory_order_acquire);
@@ -320,11 +323,15 @@ void lcd_do_update(RenderContext_t* ctx) {
                         }
                     if(!wait_feeders(ctx,&active) || ctx->error)goto failed;
                     feed_wait_us+=esp_timer_get_time()-stage_at;
-                    PhaseSource source={ctx,0};
                     stage_at=esp_timer_get_time();
+#if EPD_PRODUCER_PHASE_DMA
+                    epd_lcd_publish_phase();
+#else
+                    PhaseSource source={ctx,0};
                     epd_lcd_prepare_frame(retrieve_prepared_line,&source);
-                    start_us+=esp_timer_get_time()-stage_at;
                     if(ctx->error || source.consumed!=ctx->lines_total)goto failed;
+#endif
+                    start_us+=esp_timer_get_time()-stage_at;
                     prepared=true;
                 }
             }
@@ -579,7 +586,13 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
 
 #if EPD_LCD_FULL_PHASE
     const int prefill_rows = ctx->lines_total;
+#if EPD_PRODUCER_PHASE_DMA
+    // The S3 vector LUT needs aligned output. Each feeder stages one row
+    // in internal RAM, then stores it once at its wire offset in PSRAM.
+    uint8_t staging[lq->element_size] __attribute__((aligned(16)));
+#else
     assert(lq->size >= epd_lcd_phase_queue_capacity(ctx->lines_total));
+#endif
 #else
     const int prefill_rows = int_min(s_prefill_per_thread,lq->size-1);
 #endif
@@ -593,36 +606,34 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
         if (ctx->line_threads[l]!=thread_id) continue;
         if (atomic_load_explicit(&ctx->feed_cancelled, memory_order_acquire)) return;
 
+#if EPD_PRODUCER_PHASE_DMA
+        uint8_t* buf=staging;
+#else
+        uint8_t* buf=wait_line_buffer(ctx,lq,thread_id);
+        if (!buf) return;
+#endif
         if (l < min_y || l >= max_y
             || (ctx->drawn_lines != NULL && !ctx->drawn_lines[l - area.y])) {
-            uint8_t* buf=wait_line_buffer(ctx,lq,thread_id);
-            if (buf==NULL) return;
-            memset(buf, 0x00, lq->element_size);
-            lq_commit(lq);
-            __atomic_store_n(&ctx->line_ready[l],ctx->current_frame+1,__ATOMIC_RELEASE);
-            if (!prefill_sent && l>=prefill_last) {
-                prefill_sent=true;
-                xSemaphoreGive(ctx->prefill_done);
-            }
-            continue;
-        }
-
-        const uint8_t* ptr = ptr_start + bytes_per_line * (l - min_y);
-#if !CONFIG_IDF_TARGET_ESP32S31
-        Cache_Start_DCache_Preload((uint32_t)ptr, ctx->display_width, 0);
+            memset(buf,0,lq->element_size);
+        } else {
+            const uint8_t* ptr = ptr_start + bytes_per_line * (l - min_y);
+#if !CONFIG_IDF_TARGET_ESP32S31 && !EPD_PRODUCER_PHASE_DMA
+            Cache_Start_DCache_Preload((uint32_t)ptr, ctx->display_width, 0);
 #endif
-        uint32_t* lp = (uint32_t*)ptr;
+            uint32_t* lp = (uint32_t*)ptr;
 
-        uint8_t* buf=wait_line_buffer(ctx,lq,thread_id);
-        if (buf==NULL) return;
-
-        if(ctx->spatial_luts) epd_spatial_line((const uint8_t*)lp,buf,ctx->display_width,
-            ctx->spatial_luts,ctx->spatial_bands,ctx->spatial_by_y,l);
-        else ctx->lut_lookup_func(lp, buf, ctx->conversion_lut, ctx->display_width);
-        if (ctx->line_mask_active) {
-            epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
+            if(ctx->spatial_luts) epd_spatial_line((const uint8_t*)lp,buf,ctx->display_width,
+                ctx->spatial_luts,ctx->spatial_bands,ctx->spatial_by_y,l);
+            else ctx->lut_lookup_func(lp, buf, ctx->conversion_lut, ctx->display_width);
+            if (ctx->line_mask_active) {
+                epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
+            }
         }
+#if EPD_PRODUCER_PHASE_DMA
+        epd_lcd_write_phase_row(l,buf);
+#else
         lq_commit(lq);
+#endif
         __atomic_store_n(&ctx->line_ready[l],ctx->current_frame+1,__ATOMIC_RELEASE);
         if (!prefill_sent && l>=prefill_last) {
             prefill_sent=true;

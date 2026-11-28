@@ -4,6 +4,13 @@
 #ifndef EPD_LCD_FULL_PHASE
 #define EPD_LCD_FULL_PHASE 0
 #endif
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && EPD_S3_PHASE_DMA && EPD_LCD_FULL_PHASE
+#define EPD_PRODUCER_PHASE_DMA 1
+void epd_lcd_write_phase_row(int row,const uint8_t* data);
+void epd_lcd_publish_phase(void);
+#else
+#define EPD_PRODUCER_PHASE_DMA 0
+#endif
 bool epd_lcd_has_phase_buffer(void);
 
 // Two immutable phases plus one spare ring slot, including S31 IRQ-core skew.
