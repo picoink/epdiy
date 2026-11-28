@@ -57,7 +57,7 @@ int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
 #include <hal/gdma_channel.h>
 
 /* S31/P4：LCD 挂 AXI-GDMA；S3：AHB-GDMA。通道与描述符对齐须一致。 */
-#if defined(SOC_GDMA_TRIG_PERIPH_LCD0_BUS) && (SOC_GDMA_TRIG_PERIPH_LCD0_BUS == SOC_GDMA_BUS_AXI)
+#if defined(SOC_GDMA_BUS_AXI) && defined(SOC_GDMA_TRIG_PERIPH_LCD0_BUS) && (SOC_GDMA_TRIG_PERIPH_LCD0_BUS == SOC_GDMA_BUS_AXI)
 #define LCD_GDMA_NEW_CHANNEL gdma_new_axi_channel
 #define LCD_GDMA_DESC_ALIGN 8
 typedef dma_descriptor_align8_t lcd_dma_desc_t;
@@ -226,6 +226,7 @@ typedef struct {
     // and must not prepend bytes to the active panel data.
     int dummy_bytes;
 
+    uint32_t src_clk_hz;
     /// The number of lines of the display
     int display_lines;
     int native_height;
@@ -805,7 +806,7 @@ static void deinit_bus_gpio() {
  */
 static void check_cache_configuration() {
 #if defined(CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE)
-    if (CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE < 64) {
+    if (CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE < 64 && !lcd.config.line_end) {
         ESP_LOGE(
             "epdiy",
             "cache line size is set to %d (< 64B)! This will degrade performance, please update "
@@ -877,7 +878,7 @@ static esp_err_t allocate_lcd_buffers() {
     uint32_t dma_flags = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
 
     /* AXI-GDMA burst=64 时 buffer 也按 64 对齐；AHB 描述符仍用 LCD_GDMA_DESC_ALIGN */
-#if defined(SOC_GDMA_TRIG_PERIPH_LCD0_BUS) && (SOC_GDMA_TRIG_PERIPH_LCD0_BUS == SOC_GDMA_BUS_AXI)
+#if defined(SOC_GDMA_BUS_AXI) && defined(SOC_GDMA_TRIG_PERIPH_LCD0_BUS) && (SOC_GDMA_TRIG_PERIPH_LCD0_BUS == SOC_GDMA_BUS_AXI)
     const size_t bb_align = 64;
 #else
     const size_t bb_align = LCD_GDMA_DESC_ALIGN;
@@ -979,16 +980,22 @@ static esp_err_t init_lcd_peripheral() {
         lcd_ll_select_clk_src(0, LCD_CLK_SRC_DEFAULT);
     }
 #else
-    // enable APB to access LCD registers
     periph_module_enable(PERIPH_LCD_CAM_MODULE);
     periph_module_reset(PERIPH_LCD_CAM_MODULE);
-
     lcd_hal_init(&lcd.hal, 0);
-    lcd_ll_enable_clock(lcd.hal.dev, true);
-#if defined(LCD_CLK_SRC_PLL240M)
-    lcd_ll_select_clk_src(lcd.hal.dev, LCD_CLK_SRC_PLL240M);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0) && defined(CONFIG_IDF_TARGET_ESP32S3)
+    ESP_RETURN_ON_ERROR(esp_clk_tree_enable_src((soc_module_clk_t)LCD_CLK_SRC_PLL240M, true),
+                        TAG, "enable LCD clock");
+    ESP_RETURN_ON_ERROR(esp_clk_tree_src_get_freq_hz((soc_module_clk_t)LCD_CLK_SRC_PLL240M,
+                        ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED, &lcd.src_clk_hz),
+                        TAG, "query LCD clock");
+    PERIPH_RCC_ATOMIC() {
+        lcd_ll_enable_clock(lcd.hal.dev, true);
+        lcd_ll_select_clk_src(0, LCD_CLK_SRC_PLL240M);
+    }
 #else
-    lcd_ll_select_clk_src(0, LCD_CLK_SRC_DEFAULT);
+    lcd_ll_enable_clock(lcd.hal.dev, true);
+    lcd_ll_select_clk_src(lcd.hal.dev, LCD_CLK_SRC_PLL240M);
 #endif
 #endif
     ESP_RETURN_ON_ERROR(ret, TAG, "set source clock failed");
@@ -1076,6 +1083,9 @@ static void deinit_lcd_peripheral() {
         }
     }
 #else
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0) && defined(CONFIG_IDF_TARGET_ESP32S3)
+    esp_clk_tree_enable_src((soc_module_clk_t)LCD_CLK_SRC_PLL240M, false);
+#endif
     periph_module_reset(PERIPH_LCD_CAM_MODULE);
     periph_module_disable(PERIPH_LCD_CAM_MODULE);
 #endif
@@ -1087,8 +1097,6 @@ static void deinit_lcd_peripheral() {
 void epd_lcd_init(const LcdEpdConfig_t* config, int display_width, int display_height) {
     esp_err_t ret = ESP_OK;
     assign_lcd_parameters_from_config(config, display_width, display_height);
-
-    check_cache_configuration();
 
     ret = allocate_lcd_buffers();
     ESP_GOTO_ON_ERROR(ret, err, TAG, "lcd buffer allocation failed");
@@ -1130,6 +1138,14 @@ void epd_lcd_deinit() {
     ESP_LOGI(TAG, "LCD deinitialized.");
 }
 
+void epd_lcd_set_line_timing(const LcdLineTiming_t* timing) {
+    if (!timing) return;
+    lcd.config.le_high_time = timing->le_high_time;
+    lcd.config.line_front_porch = timing->line_front_porch;
+    lcd.config.line_end = timing->line_end;
+    lcd.config.ckv_high_time = timing->ckv_high_time;
+}
+
 void epd_lcd_set_pixel_clock_MHz(int frequency) {
     const int requested_hz = frequency * 1000 * 1000;
     lcd.config.pixel_clock = requested_hz;
@@ -1137,7 +1153,7 @@ void epd_lcd_set_pixel_clock_MHz(int frequency) {
 #if defined(CONFIG_IDF_TARGET_ESP32S31)
     const uint32_t src_clk_hz = 160000000; // LCD_CLK_SRC_DEFAULT = PLL160M
 #else
-    const uint32_t src_clk_hz = 240000000;
+    const uint32_t src_clk_hz = lcd.src_clk_hz ? lcd.src_clk_hz : 240000000;
     int flags = 0;
 #endif
 
@@ -1184,7 +1200,12 @@ void epd_lcd_set_pixel_clock_MHz(int frequency) {
              (unsigned)HP_SYS_CLKRST.lcdcam_lcd_ctrl0.reg_lcd_clk_div_num);
 #else
     lcd_ll_set_group_clock_coeff(
-        &LCD_CAM, (int)clk_div.integer, (int)clk_div.denominator, (int)clk_div.numerator
+#if ESP_IDF_VERSION_MAJOR >= 6
+        0,
+#else
+        &LCD_CAM,
+#endif
+        (int)clk_div.integer, (int)clk_div.denominator, (int)clk_div.numerator
     );
 #endif
 #else
@@ -1201,6 +1222,11 @@ void epd_lcd_set_pixel_clock_MHz(int frequency) {
                              * 1000000 / pclk
                          + 1;
     lcd.line_cycles = lcd.line_length_us * pclk / 1000000;
+    if (lcd.config.line_end > 0) {
+        lcd.line_cycles = lcd.config.le_high_time + lcd.config.line_front_porch
+                          + lcd.lcd_res_h + lcd.config.line_end;
+        lcd.line_length_us = ((int64_t)lcd.line_cycles * 1000000 + pclk / 2) / pclk;
+    }
     // EOF 逐脉冲对比度崩；×2/×6 自由跑会撕成多列。先 1:1 自由跑保清晰，拉伸另查。
     lcd.ckv_period_us = lcd.line_length_us;
     lcd.ckv_period_ticks = 0;
@@ -1242,11 +1268,11 @@ void epd_lcd_set_pixel_clock_MHz(int frequency) {
         lcd.line_cycles-lcd.lcd_res_h-lcd.config.le_high_time-lcd.config.line_front_porch,
         (unsigned)lcd.ckv_tick_hz);
     ESP_LOGI(TAG,
-             "PROBE bounce=%d always_on=%d d0_toggle=%d | expect EOF≈%dus | scope: D0=GPIO8 "
+             "PROBE bounce=%d always_on=%d d0_toggle=%d | expect EOF≈%dus | scope: D0=GPIO%d "
              "XCL=GPIO%d XLE=GPIO%d CKV=GPIO%d",
              EPD_LCD_PROBE_BOUNCE, EPD_LCD_PROBE_ALWAYS_ON, EPD_LCD_PROBE_D0_TOGGLE,
              (int)((int64_t)lcd.line_cycles * EPD_LCD_PROBE_BOUNCE * 1000000 / pclk),
-             (int)lcd.config.bus.clock,
+             (int)lcd.config.bus.data[0], (int)lcd.config.bus.clock,
              (int)lcd.config.bus.leh, (int)lcd.config.bus.ckv);
 }
 

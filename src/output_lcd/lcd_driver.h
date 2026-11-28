@@ -43,7 +43,17 @@ typedef struct {
     lcd_bus_config_t bus;
     int dummy_clocks_after_data; // Minimum XCL clocks before the next XLE pulse.
     int white_border_pixels; // Multiple of four; output may only hold/whiten here.
+    // Explicit trailing blanking, in bus clocks. Zero selects the legacy timing.
+    int line_end;
 } LcdEpdConfig_t;
+
+typedef struct {
+    int le_high_time, line_front_porch, line_end, ckv_high_time;
+} LcdLineTiming_t;
+
+// Call between scans, before changing the pixel clock.
+void epd_lcd_set_line_timing(const LcdLineTiming_t* timing);
+void epd_lcd_set_prefill_lines(int lines);
 
 typedef bool (*line_cb_func_t)(void*, uint8_t*);
 typedef void (*frame_done_func_t)(void*);
