@@ -5,6 +5,8 @@
 #include "output_lcd/lcd_line_layout.h"
 
 int main(void) {
+    const int panel_bits[] = {14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1};
+    for (int signal=0; signal<16; ++signal) assert(epd_lcd_panel_bit(signal)==panel_bits[signal]);
     enum { BYTES=304, ROWS=684 };
     for(int bus=8;bus<=16;bus+=8) {
         const int dummy=epd_lcd_dummy_bytes(bus);

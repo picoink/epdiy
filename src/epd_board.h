@@ -133,6 +133,7 @@ extern const EpdBoardDefinition epd_board_v4;
 extern const EpdBoardDefinition epd_board_v5;
 extern const EpdBoardDefinition epd_board_v6;
 extern const EpdBoardDefinition epd_board_v7;
+bool epd_board_v7_rails_good(void);
 extern const EpdBoardDefinition epd_board_v7_raw;
 extern const EpdBoardDefinition sverio_paperboard_v1;
 extern const EpdBoardDefinition epd_board_v7_103;  // Experimental board (not ready yet)

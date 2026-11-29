@@ -741,39 +741,30 @@ void deinit_dma_trans_link() {
 /**
  * Configure LCD peripheral and auxiliary GPIOs
  */
-static esp_err_t init_bus_gpio() {
+static esp_err_t init_data_gpio(void) {
 #if defined(CONFIG_IDF_TARGET_ESP32S31)
-    // 板级 D0..D7 = GPIO8..15，与 S31 专用 LCD_DATA0..7 IOMUX 一致；走 IOMUX 比 GPIO matrix 更稳。
-    const soc_lcd_rgb_iomux_desc_t* iomux = &soc_lcd_rgb_iomux_descs[0];
-    for (int i = 0; i < lcd.config.bus_width; i++) {
-        const int want = lcd.config.bus.data[i];
-        const int pad = iomux->data_pins[i].gpio_num;
-        if (want != pad) {
-            ESP_LOGE(TAG, "D%d gpio %d != IOMUX LCD_DATA%d pad %d", i, want, i, pad);
-            return ESP_ERR_INVALID_ARG;
+    if (lcd.config.bus_width == 8) {
+        const soc_lcd_rgb_iomux_desc_t* iomux = &soc_lcd_rgb_iomux_descs[0];
+        for (int i = 0; i < 8; i++) {
+            const int pad = iomux->data_pins[i].gpio_num;
+            if (lcd.config.bus.data[i] != pad) return ESP_ERR_INVALID_ARG;
+            ESP_RETURN_ON_ERROR(gpio_iomux_output(pad, iomux->data_pins[i].func), TAG, "data iomux");
         }
-        ESP_RETURN_ON_ERROR(gpio_iomux_output(pad, iomux->data_pins[i].func), TAG, "data iomux");
-    }
-    ESP_LOGI(TAG, "S31 data D0..D7 via IOMUX LCD_DATA0..7 (GPIO8..15)");
-#else
-    const int DATA_LINES[16] = {
-        lcd.config.bus.data[14], lcd.config.bus.data[15], lcd.config.bus.data[12],
-        lcd.config.bus.data[13], lcd.config.bus.data[10], lcd.config.bus.data[11],
-        lcd.config.bus.data[8],  lcd.config.bus.data[9],  lcd.config.bus.data[6],
-        lcd.config.bus.data[7],  lcd.config.bus.data[4],  lcd.config.bus.data[5],
-        lcd.config.bus.data[2],  lcd.config.bus.data[3],  lcd.config.bus.data[0],
-        lcd.config.bus.data[1],
-    };
-
-    // S3：挂高半字 + 乱序，补偿 LCD 外设 bit 排布
-    for (size_t i = (16 - lcd.config.bus_width); i < 16; i++) {
-        gpio_hal_func_sel(&hal, DATA_LINES[i], PIN_FUNC_GPIO);
-        gpio_set_direction(DATA_LINES[i], GPIO_MODE_OUTPUT);
-        esp_rom_gpio_connect_out_signal(
-            DATA_LINES[i], LCD_PERIPH_PANEL.data_sigs[i], false, false
-        );
+        return ESP_OK;
     }
 #endif
+    // V7 shifts the most significant two-bit pixel first in each transfer.
+    for (int signal = 16 - lcd.config.bus_width; signal < 16; ++signal) {
+        const gpio_num_t pin = lcd.config.bus.data[epd_lcd_panel_bit(signal)];
+        gpio_hal_func_sel(&hal, pin, PIN_FUNC_GPIO);
+        ESP_RETURN_ON_ERROR(gpio_set_direction(pin, GPIO_MODE_OUTPUT), TAG, "data output");
+        esp_rom_gpio_connect_out_signal(pin, LCD_PERIPH_PANEL.data_sigs[signal], false, false);
+    }
+    return ESP_OK;
+}
+
+static esp_err_t init_bus_gpio() {
+    ESP_RETURN_ON_ERROR(init_data_gpio(), TAG, "LCD data pins");
     // XCL/XLE/XSTL 不在专用 LCD 控制脚上，仍走 GPIO matrix
     gpio_hal_func_sel(&hal, lcd.config.bus.leh, PIN_FUNC_GPIO);
     gpio_set_direction(lcd.config.bus.leh, GPIO_MODE_OUTPUT);
