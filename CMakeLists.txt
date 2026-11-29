@@ -33,6 +33,7 @@ set(app_sources "src/epdiy.c"
                 "src/board/epd_board_v6.c"
                 "src/board/epd_board_v7.c"
                 "src/board/epd_board_v7_raw.c"
+                "src/board/epd_board_sverio_paperboard_v1.c"
                 "src/board/epd_board_v7_103.c" # Experimental board (not ready yet)
 )
 
@@ -50,7 +51,7 @@ if(DEFINED IDF_VERSION_MAJOR AND IDF_VERSION_MAJOR GREATER_EQUAL 6)
     list(APPEND epdiy_requires esp_driver_gpio esp_driver_rmt)
 endif()
 
-set(epdiy_private_requires hal soc esp_hw_support esp_rom)
+set(epdiy_private_requires hal soc esp_hw_support esp_rom esp_mm)
 if(DEFINED IDF_VERSION_MAJOR AND IDF_VERSION_MAJOR GREATER_EQUAL 6)
     list(APPEND epdiy_private_requires esp_hal_dma esp_hal_rmt)
 endif()

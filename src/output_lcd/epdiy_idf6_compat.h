@@ -7,7 +7,9 @@
 #include <stdint.h>
 #include <soc/soc_caps.h>
 
-#if !__has_include(<driver/rmt_types_legacy.h>)
+#if __has_include(<driver/rmt_types_legacy.h>)
+#include <driver/rmt_types_legacy.h>
+#else
 /** RMT 符号项（legacy 布局，与硬件内存字一致） */
 typedef union {
     struct {
