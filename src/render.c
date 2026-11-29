@@ -437,9 +437,13 @@ void epd_renderer_init(enum EpdInitOptions options) {
         queue_len = max(queue_len, 64);
     }
     // 127 usable slots per feeder hold 125 prefilled rows plus scan jitter.
-    queue_len = max(queue_len, 128);
+    queue_len = (options & EPD_FEED_QUEUE_64) ? 64 : max(queue_len, 128);
 #if defined(RENDER_METHOD_LCD) && EPD_LCD_FULL_PHASE
+#if EPD_PRODUCER_PHASE_DMA
+    queue_len=2; // Feeder output is stored in the inactive wire image.
+#else
     queue_len = max(queue_len, epd_lcd_phase_queue_capacity(scan_display_height()));
+#endif
 #endif
     ESP_LOGD("epd", "line queue len=%d threads=%d", queue_len, NUM_RENDER_THREADS);
 
@@ -624,7 +628,7 @@ static EpdRect difference_image(
     int fb_height,
     uint8_t* interlaced,
     bool* dirty_lines,
-    uint8_t* col_dirtyness, bool compact
+    uint8_t* col_dirtyness, bool compact, bool skip_clean_rows
 ) {
     assert(fb_width % 8 == 0);
     assert(col_dirtyness != NULL);
@@ -643,6 +647,9 @@ static EpdRect difference_image(
 
     for (int y = crop_to.y; y < y_end; y++) {
         uint32_t offset = y * fb_width / 2;
+        // Dirty-line consumers never read skipped rows. Avoid writing the
+        // expanded PSRAM difference plane for static margins and chrome.
+        if (skip_clean_rows && !memcmp(to+offset,from+offset,fb_width/2)) continue;
         int dirty;
 #if defined(CONFIG_IDF_TARGET_ESP32S31)
         if(compact)dirty=epd_interlace_gl4_line(to+offset,from+offset,interlaced+offset*2,col_dirtyness,fb_width);else
@@ -683,13 +690,18 @@ static EpdRect difference_image(
     return crop_rect;
 }
 
+EpdRect epd_difference_for_dirty_rows(const uint8_t* to,const uint8_t* from,EpdRect crop,
+    uint8_t* diff,bool* rows,uint8_t* columns,bool compact) {
+    return difference_image(to,from,crop,epd_width(),epd_height(),diff,rows,columns,compact,true);
+}
+
 EpdRect epd_difference_image_base(const uint8_t* to,const uint8_t* from,EpdRect crop,
     int width,int height,uint8_t* diff,bool* rows,uint8_t* columns) {
-    return difference_image(to,from,crop,width,height,diff,rows,columns,false);
+    return difference_image(to,from,crop,width,height,diff,rows,columns,false,false);
 }
 EpdRect epd_difference_image_compact(const uint8_t* to,const uint8_t* from,EpdRect crop,
     uint8_t* diff,bool* rows,uint8_t* columns) {
-    return difference_image(to,from,crop,epd_width(),epd_height(),diff,rows,columns,true);
+    return difference_image(to,from,crop,epd_width(),epd_height(),diff,rows,columns,true,false);
 }
 
 EpdRect epd_difference_image(

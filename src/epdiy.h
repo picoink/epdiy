@@ -45,6 +45,8 @@ enum EpdInitOptions {
     EPD_FEED_QUEUE_32 = 8,
     /// S31 compact four-gray transitions; retains arbitrary previous gray levels.
     EPD_LUT_4K = 16,
+    /// Two 64-row feed queues for profiles with bounded prefill on internal SRAM.
+    EPD_FEED_QUEUE_64 = 32,
 };
 
 /// The image drawing mode.
