@@ -113,6 +113,14 @@ static void IRAM_ATTR handle_lcd_frame_done(void* context) {
 #ifndef EPD_PHASE_HZ
 #define EPD_PHASE_HZ 85
 #endif
+static unsigned phase_interval_us;
+static bool (*phase_power_good)(void);
+
+void epd_lcd_set_phase_interval(unsigned interval_us, bool (*power_good)(void)) {
+    phase_interval_us = interval_us;
+    phase_power_good = power_good;
+}
+
 static int s_prefill_per_thread = 125;
 
 void epd_lcd_set_prefill_lines(int lines) {
@@ -271,7 +279,9 @@ void lcd_do_update(RenderContext_t* ctx) {
         if (ctx->error) goto failed;
         feed_wait_us+=esp_timer_get_time()-stage_at;
         if (k==0) phase_origin=esp_timer_get_time();
-        const int64_t deadline=phase_origin+
+        const int64_t deadline = phase_interval_us
+            ? (previous_phase_start ? previous_phase_start + phase_interval_us : phase_origin)
+            : phase_origin +
             ((int64_t)k*1000000+EPD_PHASE_HZ-1)/EPD_PHASE_HZ;
         stage_at=esp_timer_get_time();
         pace_phase(deadline);
@@ -345,6 +355,12 @@ void lcd_do_update(RenderContext_t* ctx) {
             goto failed;
         }
         if (ctx->error) goto failed;
+
+        if (phase_power_good && !phase_power_good()) {
+            ctx->error |= EPD_DRAW_POWER_FAULT;
+            ctx->fault_phase = k + 1;
+            goto failed;
+        }
 
         if(replay_next && !direct) {
             // No producer was started. Only rewind after the prior ISR has

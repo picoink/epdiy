@@ -301,6 +301,11 @@ static IRAM_ATTR void lcd_finish_frame_from_isr(bool notify_frame_done) {
     const uint32_t raw = axi_dma_ll_tx_get_interrupt_status(lcd.dma_dev,lcd.dma_channel,true);
 #endif
     lcd.phase_complete = (raw & GDMA_LL_EVENT_TX_EOF) != 0;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    // DMA EOF can still arrive after a starved LCD has emitted a wrong pixel.
+    if (lcd.config.line_end && lcd.hal.dev->lc_dma_int_raw.lcd_underrun_int_raw)
+        lcd.phase_complete = false;
+#endif
 #endif
     lcd_ll_enable_interrupt(lcd.hal.dev, LCD_LL_EVENT_VSYNC_END | LCD_LL_EVENT_TRANS_DONE, false);
     if (lcd.frame_t0_us > 0) {
@@ -1157,6 +1162,59 @@ void epd_lcd_set_line_timing(const LcdLineTiming_t* timing) {
     lcd.config.ckv_high_time = timing->ckv_high_time;
 }
 
+static void recalculate_line_timing(uint32_t pclk) {
+    // Use 8-bit-equivalent line length for CKV/frame rate; lcd_res_h stays bus-width aware for DMA.
+    lcd.line_length_us = (lcd.line_bytes + lcd.config.le_high_time + lcd.config.line_front_porch
+                             + lcd.config.dummy_clocks_after_data - 1)
+                             * 1000000 / pclk
+                         + 1;
+    lcd.line_cycles = lcd.line_length_us * pclk / 1000000;
+    if (lcd.config.line_end > 0) {
+        lcd.line_cycles = lcd.config.le_high_time + lcd.config.line_front_porch
+                          + lcd.lcd_res_h + lcd.config.line_end;
+        lcd.line_length_us = ((int64_t)lcd.line_cycles * 1000000 + pclk / 2) / pclk;
+    }
+    // EOF 逐脉冲对比度崩；×2/×6 自由跑会撕成多列。先 1:1 自由跑保清晰，拉伸另查。
+    lcd.ckv_period_us = lcd.line_length_us;
+    lcd.ckv_period_ticks = 0;
+    if (lcd.config.dummy_clocks_after_data) {
+        // Apply Pico's data-window calculation to our 8-bit bus. Keep this
+        // panel's >=1us low interval and ten post-data clocks (not Pico's pins
+        // or 16-bit bus timings). CKV is expressed in tenths of a microsecond.
+        const int data_clocks=lcd.lcd_res_h+lcd.config.le_high_time+lcd.config.line_front_porch;
+        const int data_end=(int)(((int64_t)data_clocks*10000000+pclk-1)/pclk);
+        lcd.config.ckv_high_time=max(10,min(data_end,lcd.line_length_us*10-10));
+    }
+    if (use_native_scan_timing(&lcd.config) && lcd.ckv_tick_hz == 10000000
+        && pclk % lcd.ckv_tick_hz == 0) {
+        const int cycles_per_tick = pclk / lcd.ckv_tick_hz;
+        const int data_clocks = lcd.lcd_res_h + lcd.config.le_high_time
+            + lcd.config.line_front_porch;
+        const int high_ticks = (data_clocks + cycles_per_tick - 1) / cycles_per_tick;
+        const int minimum_low_ticks = lcd.ckv_tick_hz / 1000000;
+        const int minimum_cycles = data_clocks + lcd.config.dummy_clocks_after_data;
+        const int period_ticks = max(high_ticks + minimum_low_ticks,
+            (minimum_cycles + cycles_per_tick - 1) / cycles_per_tick);
+        // LCD 与 RMT 共用精确周期；整微秒延时不得反向决定扫描行长。
+        lcd.ckv_period_ticks = period_ticks;
+        lcd.line_cycles = period_ticks * cycles_per_tick;
+        lcd.line_length_us = (period_ticks + minimum_low_ticks - 1) / minimum_low_ticks;
+        lcd.ckv_period_us = lcd.line_length_us;
+        lcd.config.ckv_high_time = high_ticks;
+    }
+    ckv_rmt_build_signal();
+}
+
+int epd_lcd_apply_line_timing(const LcdLineTiming_t* timing, LcdLineTiming_t* previous) {
+    if (previous) {
+        *previous = (LcdLineTiming_t){lcd.config.le_high_time, lcd.config.line_front_porch,
+                                      lcd.config.line_end, lcd.config.ckv_high_time};
+    }
+    epd_lcd_set_line_timing(timing);
+    recalculate_line_timing(lcd.config.pixel_clock);
+    return lcd.line_cycles;
+}
+
 void epd_lcd_set_pixel_clock_MHz(int frequency) {
     const int requested_hz = frequency * 1000 * 1000;
     lcd.config.pixel_clock = requested_hz;
@@ -1227,50 +1285,11 @@ void epd_lcd_set_pixel_clock_MHz(int frequency) {
     // CKV 必须跟实际 PCLK 对齐；用 requested 会在分频偏差时一行多次 CKV → 门极方向拉伸。
     const uint32_t pclk = freq > 0 ? freq : (uint32_t)requested_hz;
     lcd.config.pixel_clock = (int)pclk;
-    // Use 8-bit-equivalent line length for CKV/frame rate; lcd_res_h stays bus-width aware for DMA.
-    lcd.line_length_us = (lcd.line_bytes + lcd.config.le_high_time + lcd.config.line_front_porch
-                             + lcd.config.dummy_clocks_after_data - 1)
-                             * 1000000 / pclk
-                         + 1;
-    lcd.line_cycles = lcd.line_length_us * pclk / 1000000;
-    if (lcd.config.line_end > 0) {
-        lcd.line_cycles = lcd.config.le_high_time + lcd.config.line_front_porch
-                          + lcd.lcd_res_h + lcd.config.line_end;
-        lcd.line_length_us = ((int64_t)lcd.line_cycles * 1000000 + pclk / 2) / pclk;
-    }
-    // EOF 逐脉冲对比度崩；×2/×6 自由跑会撕成多列。先 1:1 自由跑保清晰，拉伸另查。
-    lcd.ckv_period_us = lcd.line_length_us;
-    lcd.ckv_period_ticks = 0;
-    if (lcd.config.dummy_clocks_after_data) {
-        // Apply Pico's data-window calculation to our 8-bit bus. Keep this
-        // panel's >=1us low interval and ten post-data clocks (not Pico's pins
-        // or 16-bit bus timings). CKV is expressed in tenths of a microsecond.
-        const int data_clocks=lcd.lcd_res_h+lcd.config.le_high_time+lcd.config.line_front_porch;
-        const int data_end=(int)(((int64_t)data_clocks*10000000+pclk-1)/pclk);
-        lcd.config.ckv_high_time=max(10,min(data_end,lcd.line_length_us*10-10));
-    }
-    if (use_native_scan_timing(&lcd.config) && lcd.ckv_tick_hz == 10000000
-        && pclk % lcd.ckv_tick_hz == 0) {
-        const int cycles_per_tick = pclk / lcd.ckv_tick_hz;
-        const int data_clocks = lcd.lcd_res_h + lcd.config.le_high_time
-            + lcd.config.line_front_porch;
-        const int high_ticks = (data_clocks + cycles_per_tick - 1) / cycles_per_tick;
-        const int minimum_low_ticks = lcd.ckv_tick_hz / 1000000;
-        const int minimum_cycles = data_clocks + lcd.config.dummy_clocks_after_data;
-        const int period_ticks = max(high_ticks + minimum_low_ticks,
-            (minimum_cycles + cycles_per_tick - 1) / cycles_per_tick);
-        // LCD 与 RMT 共用精确周期；整微秒延时不得反向决定扫描行长。
-        lcd.ckv_period_ticks = period_ticks;
-        lcd.line_cycles = period_ticks * cycles_per_tick;
-        lcd.line_length_us = (period_ticks + minimum_low_ticks - 1) / minimum_low_ticks;
-        lcd.ckv_period_us = lcd.line_length_us;
-        lcd.config.ckv_high_time = high_ticks;
-    }
+    recalculate_line_timing(pclk);
     const int line_time_100ns = (int)((int64_t)lcd.line_cycles * 10000000 / pclk);
     ESP_LOGI(TAG, "line width: %d.%dus, %d cycles", line_time_100ns / 10,
         line_time_100ns % 10, lcd.line_cycles);
 
-    ckv_rmt_build_signal();
     ESP_LOGI("EpdTiming", "line=%d.%dus CKV high=%d.%dus low=%d.%dus tail=%d clocks RMT=%uHz",
         line_time_100ns/10,line_time_100ns%10,
         lcd.config.ckv_high_time/10,lcd.config.ckv_high_time%10,
@@ -1502,6 +1521,10 @@ void IRAM_ATTR epd_lcd_start_frame(bool reuse_phase) {
     esp_rom_delay_us(lcd.ckv_period_us);
     esp_rom_delay_us(lcd.config.ckv_high_time / 10);
 
+    // Discard FIFO starvation latched during stop/reset, before active scan.
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    lcd_ll_clear_interrupt_status(lcd.hal.dev, LCD_LL_EVENT_UNDERRUN);
+#endif
     // start LCD engine
     lcd.frame_t0_us = esp_timer_get_time();
     lcd_ll_clear_interrupt_status(lcd.hal.dev, lcd_ll_get_interrupt_status(lcd.hal.dev));

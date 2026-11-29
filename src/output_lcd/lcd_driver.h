@@ -53,6 +53,12 @@ typedef struct {
 
 // Call between scans, before changing the pixel clock.
 void epd_lcd_set_line_timing(const LcdLineTiming_t* timing);
+// Between scans, apply a new line period at the current pixel clock. Return
+// the actual clock count and optionally save the exact previous configuration.
+int epd_lcd_apply_line_timing(const LcdLineTiming_t* timing, LcdLineTiming_t* previous);
+// Zero restores the waveform's normal pacing. The optional supply check runs
+// in task context after each completed phase, before starting the next.
+void epd_lcd_set_phase_interval(unsigned interval_us, bool (*power_good)(void));
 void epd_lcd_set_prefill_lines(int lines);
 
 typedef bool (*line_cb_func_t)(void*, uint8_t*);
