@@ -6,6 +6,10 @@ EpdMetrics epd_metrics_get(void) { return metrics; }
 void epd_metrics_add(const EpdMetrics* s) {
     if (!s->phases) return;
     unsigned previous = metrics.phases;
+#if FREEINK_E0470_PICKER
+    if (!previous) { metrics.first_start_us=s->first_start_us; metrics.first_end_us=s->first_end_us; }
+    metrics.last_end_us=s->last_end_us;
+#endif
     metrics.cycle_us += s->cycle_us; metrics.scan_us += s->scan_us;
     metrics.lut_us += s->lut_us; metrics.feed_wait_us += s->feed_wait_us;
     metrics.start_us += s->start_us; metrics.frame_wait_us += s->frame_wait_us;

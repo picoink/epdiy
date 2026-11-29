@@ -6,6 +6,9 @@ extern "C" {
 // The sole update owner resets/reads these counters while no scan is active.
 // ISR work only updates existing LCD counters; aggregation happens on the owner.
 typedef struct {
+#if FREEINK_E0470_PICKER
+    uint32_t first_start_us, first_end_us, last_end_us;
+#endif
     uint32_t cycle_us;
     uint32_t scan_us;
     uint32_t lut_us;

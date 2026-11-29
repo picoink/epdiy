@@ -238,6 +238,7 @@ void lcd_do_update(RenderContext_t* ctx) {
     int64_t previous_phase_start=0, period_total=0;
     int period_min=INT32_MAX, period_max=0, periods=0;
     int completed_frames=0;
+    EpdMetrics sample={0};
     int64_t previous_spv_start=0,spv_total=0;
     int spv_periods=0;
     int64_t scan_total=0;
@@ -381,6 +382,11 @@ void lcd_do_update(RenderContext_t* ctx) {
         }
         previous_spv_start=spv_start;
         const int scan_us=epd_lcd_get_scan_time_us();
+#if FREEINK_E0470_PICKER
+        const uint32_t started = epd_lcd_scan_started_us();
+        sample.last_end_us = started + (uint32_t)scan_us;
+        if (k == 0) { sample.first_start_us = started; sample.first_end_us = sample.last_end_us; }
+#endif
         scan_total+=scan_us;
         if (scan_us<scan_min) scan_min=scan_us;
         if (scan_us>scan_max) scan_max=scan_us;
@@ -418,7 +424,6 @@ finished:
     epd_lcd_line_source_cb(NULL, NULL);
     epd_lcd_frame_done_cb(NULL, NULL);
 
-    EpdMetrics sample={0};
     sample.cycle_us=esp_timer_get_time()-cycle_start; sample.scan_us=scan_total;
     sample.start_us=start_us; sample.frame_wait_us=frame_wait_us; sample.pace_us=pace_us;
     sample.feed0_us=ctx->feed_time_us[0];sample.feed1_us=ctx->feed_time_us[1];

@@ -3,6 +3,10 @@
 void epd_lcd_get_stream_stats(int* max_eof_gap_us,int* max_eof_work_us);
 /** @brief 获取已停止扫描的最近一相 LCD 扫描耗时，单位为微秒。 */
 int epd_lcd_get_scan_time_us(void);
+#if FREEINK_E0470_PICKER
+#include <stdint.h>
+uint32_t epd_lcd_scan_started_us(void);
+#endif
 
 #include <driver/gpio.h>
 #include <stdbool.h>

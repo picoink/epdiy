@@ -352,6 +352,10 @@ int epd_lcd_get_scan_time_us(void) {
     return (int)lcd.last_frame_us;
 }
 
+#if FREEINK_E0470_PICKER
+uint32_t epd_lcd_scan_started_us(void) { return (uint32_t)lcd.frame_t0_us; }
+#endif
+
 int64_t epd_lcd_get_spv_start_us(void) {
     return lcd.spv_start_us;
 }

@@ -62,6 +62,7 @@ void epd_lcd_frame_done_cb(frame_done_func_t cb,void* p){done=cb;done_ctx=p;}
 void epd_lcd_get_stream_stats(int* a,int* b){*a=*b=0;}
 int epd_lcd_get_scan_time_us(void){return last_scan;}
 int64_t epd_lcd_get_spv_start_us(void){return scan_at;}
+uint32_t epd_lcd_scan_started_us(void){return (uint32_t)scan_at;}
 uint32_t epd_lcd_get_pixel_clock_hz(void){return 20000000;}
 static int irq_core=1;
 int epd_lcd_get_irq_core(void){return irq_core;}
@@ -221,6 +222,13 @@ int main(void){
   lcd_do_update(&ctx);epd_lcd_abort_frame();
   EpdMetrics m=epd_metrics_get();assert(!atomic_load(&feeder_active));
   assert((ctx.error!=0)==(test_fault!=0));assert(m.faults==(test_fault!=0));
+#if FREEINK_E0470_PICKER
+  if (!test_fault) {
+   assert(m.first_end_us-m.first_start_us>0);
+   assert(m.last_end_us==(uint32_t)scan_at+last_scan);
+   assert(m.last_end_us-m.first_end_us>0);
+  }
+#endif
   if(!test_fault){assert(m.completed==5);assert(m.pixel_clock_hz==20000000);assert(!m.fault_phase && !m.fault_line && !m.fault_thread);assert(atomic_load(&preparations)==(EPD_LCD_FULL_PHASE?6:10));}
   for(int i=0;i<2;++i){assert(atomic_load(&ctx.line_queues[i].current)==atomic_load(&ctx.line_queues[i].last));assert(!atomic_load(&ctx.feed_waiting[i]));}
  }
