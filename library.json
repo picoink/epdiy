@@ -33,6 +33,11 @@
       "+<*>",
       "-<board/>",
       "+<board/epd_board.c>",
+      "+<board/epd_board_v7.c>",
+      "+<board/epd_board_i2c.c>",
+      "+<board/pca9555.c>",
+      "+<board/tps65185.c>",
+
       "-<output_i2s/>"
     ]
   }

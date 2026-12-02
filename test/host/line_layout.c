@@ -5,6 +5,22 @@
 #include "output_lcd/lcd_line_layout.h"
 
 int main(void) {
+    // Walk one black/white drive through every pixel in a DMA halfword.
+    // The panel receives pixel zero on D15:D14 and pixel seven on D1:D0.
+    for (unsigned pixel = 0; pixel < 8; ++pixel) {
+        for (unsigned drive = 1; drive <= 2; ++drive) {
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+            unsigned shift = 8 * (pixel / 4) + 6 - 2 * (pixel % 4);
+#else
+            unsigned shift = 2 * pixel;
+#endif
+            unsigned dma = drive << shift;
+            unsigned panel = 0;
+            for (int signal = 0; signal < 16; ++signal)
+                panel |= ((dma >> signal) & 1) << epd_lcd_panel_bit(signal);
+            assert(panel == drive << (14 - 2 * pixel));
+        }
+    }
     enum { BYTES=304, ROWS=684 };
     for(int bus=8;bus<=16;bus+=8) {
         const int dummy=epd_lcd_dummy_bytes(bus);

@@ -5,6 +5,7 @@
 #include "../output_common/render_method.h"
 #include "../output_lcd/lcd_driver.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "epd_board_i2c.h"
 #include "pca9555.h"
 #include "tps65185.h"
@@ -18,7 +19,7 @@
 #include <stdio.h>
 
 // Make this compile von the ESP32 without ifdefing the whole file
-#ifndef CONFIG_IDF_TARGET_ESP32S3
+#if !defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32S31)
 #define GPIO_NUM_40 -1
 #define GPIO_NUM_41 -1
 #define GPIO_NUM_42 -1
@@ -30,18 +31,40 @@
 #define GPIO_NUM_48 -1
 #endif
 
+#ifdef CONFIG_IDF_TARGET_ESP32S31
+// ESP32-S31-WROOM-1 keeps the 40 perimeter pads of ESP32-S3-WROOM-1,
+// but the GPIO numbers on those physical pads differ. Keep the V7 PCB nets
+// unchanged and address the S31 GPIO appearing on the same module pad.
+#define CFG_SCL GPIO_NUM_47
+#define CFG_SDA GPIO_NUM_46
+#define CFG_INTR GPIO_NUM_45
+
+#define D15 GPIO_NUM_39
+#define D14 GPIO_NUM_38
+#define D13 GPIO_NUM_37
+#define D12 GPIO_NUM_36
+#define D11 GPIO_NUM_25
+#define D10 GPIO_NUM_24
+#define D9 GPIO_NUM_23
+#define D8 GPIO_NUM_22
+#define D7 GPIO_NUM_35
+#define D6 GPIO_NUM_7
+#define D5 GPIO_NUM_6
+#define D4 GPIO_NUM_1
+#define D3 GPIO_NUM_0
+#define D2 GPIO_NUM_5
+#define D1 GPIO_NUM_4
+#define D0 GPIO_NUM_3
+
+#define CKV GPIO_NUM_40
+#define STH GPIO_NUM_54
+#define LEH GPIO_NUM_55
+#define STV GPIO_NUM_60
+#define CKH GPIO_NUM_2
+#else
 #define CFG_SCL GPIO_NUM_40
 #define CFG_SDA GPIO_NUM_39
 #define CFG_INTR GPIO_NUM_38
-
-#define CFG_PIN_OE (PCA_PIN_PC10 >> 8)
-#define CFG_PIN_MODE (PCA_PIN_PC11 >> 8)
-#define __CFG_PIN_STV (PCA_PIN_PC12 >> 8)
-#define CFG_PIN_PWRUP (PCA_PIN_PC13 >> 8)
-#define CFG_PIN_VCOM_CTRL (PCA_PIN_PC14 >> 8)
-#define CFG_PIN_WAKEUP (PCA_PIN_PC15 >> 8)
-#define CFG_PIN_PWRGOOD (PCA_PIN_PC16 >> 8)
-#define CFG_PIN_INT (PCA_PIN_PC17 >> 8)
 
 #define D15 GPIO_NUM_47
 #define D14 GPIO_NUM_21
@@ -69,6 +92,16 @@
 
 /* Edges */
 #define CKH GPIO_NUM_4
+#endif
+
+#define CFG_PIN_OE (PCA_PIN_PC10 >> 8)
+#define CFG_PIN_MODE (PCA_PIN_PC11 >> 8)
+#define __CFG_PIN_STV (PCA_PIN_PC12 >> 8)
+#define CFG_PIN_PWRUP (PCA_PIN_PC13 >> 8)
+#define CFG_PIN_VCOM_CTRL (PCA_PIN_PC14 >> 8)
+#define CFG_PIN_WAKEUP (PCA_PIN_PC15 >> 8)
+#define CFG_PIN_PWRGOOD (PCA_PIN_PC16 >> 8)
+#define CFG_PIN_INT (PCA_PIN_PC17 >> 8)
 
 typedef struct {
     epd_board_i2c_context_t i2c;
@@ -89,8 +122,55 @@ static const epd_board_i2c_bus_config_t board_i2c_config = {
 static int vcom = 1600;
 
 static epd_config_register_t config_reg;
+static bool display_power_ready;
 
+static bool owns_isr_service;
 static bool interrupt_done = false;
+
+static bool wait_for_tps_power_good(void) {
+    const int timeout_ms = 1000;
+    const int poll_ms = 10;
+
+    for (int elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms += poll_ms) {
+        if (pca9555_read_input(config_reg.i2c.pca, 1) & CFG_PIN_PWRGOOD) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(poll_ms));
+    }
+
+    ESP_LOGE(
+        "epdiy",
+        "TPS65185 PWRGOOD timeout: REVID=0x%02X PG=0x%02X INT1=0x%02X INT2=0x%02X",
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_REVID),
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_PG),
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_INT1),
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_INT2)
+    );
+    return false;
+}
+
+static bool wait_for_tps_rails(void) {
+    const int timeout_ms = 1000;
+    const int poll_ms = 10;
+    uint8_t pg = 0;
+
+    for (int elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms += poll_ms) {
+        pg = tps_read_register(config_reg.i2c.tps, TPS_REG_PG);
+        if ((pg & 0xFA) == 0xFA) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(poll_ms));
+    }
+
+    ESP_LOGE(
+        "epdiy",
+        "TPS65185 rail startup failed: PG=0x%02X INT1=0x%02X INT2=0x%02X",
+        (unsigned)pg,
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_INT1),
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_INT2)
+    );
+    return false;
+}
 
 static void IRAM_ATTR interrupt_handler(void* arg) {
     interrupt_done = true;
@@ -121,6 +201,7 @@ static lcd_bus_config_t lcd_config = {
 };
 
 static void epd_board_init(uint32_t epd_row_width, const EpdInitConfig* init_config) {
+    display_power_ready = false;
     gpio_hold_dis(CKH);  // free CKH after wakeup
 
     ESP_ERROR_CHECK(epd_board_i2c_init(&config_reg.i2c, &board_i2c_config, init_config, true, true)
@@ -135,7 +216,9 @@ static void epd_board_init(uint32_t epd_row_width, const EpdInitConfig* init_con
     gpio_set_direction(CFG_INTR, GPIO_MODE_INPUT);
     gpio_set_intr_type(CFG_INTR, GPIO_INTR_NEGEDGE);
 
-    ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_EDGE));
+    esp_err_t isr = gpio_install_isr_service(ESP_INTR_FLAG_EDGE);
+    owns_isr_service = isr == ESP_OK;
+    if (isr != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(isr);
 
     ESP_ERROR_CHECK(gpio_isr_handler_add(CFG_INTR, interrupt_handler, (void*)CFG_INTR));
 
@@ -156,6 +239,7 @@ static void epd_board_init(uint32_t epd_row_width, const EpdInitConfig* init_con
 }
 
 static void epd_board_deinit() {
+    display_power_ready = false;
     epd_lcd_deinit();
 
     ESP_ERROR_CHECK(pca9555_set_config(
@@ -179,7 +263,8 @@ static void epd_board_deinit() {
     pca9555_read_input(config_reg.i2c.pca, 1);
     epd_board_i2c_deinit(&config_reg.i2c);
 
-    gpio_uninstall_isr_service();
+    gpio_isr_handler_remove(CFG_INTR);
+    if (owns_isr_service) gpio_uninstall_isr_service();
 }
 
 static void epd_board_set_ctrl(epd_ctrl_state_t* state, const epd_ctrl_state_t* const mask) {
@@ -202,6 +287,7 @@ static void epd_board_set_ctrl(epd_ctrl_state_t* state, const epd_ctrl_state_t* 
 }
 
 static void epd_board_poweron(epd_ctrl_state_t* state) {
+    if (display_power_ready) return;
     epd_ctrl_state_t mask = {
         .ep_output_enable = true,
         .ep_mode = true,
@@ -228,7 +314,8 @@ static void epd_board_poweron(epd_ctrl_state_t* state) {
     // give the IC time to powerup and set lines
     vTaskDelay(1);
 
-    while (!(pca9555_read_input(config_reg.i2c.pca, 1) & CFG_PIN_PWRGOOD)) {
+    if (!wait_for_tps_power_good()) {
+        return;
     }
 
     ESP_ERROR_CHECK(tps_write_register(config_reg.i2c.tps, TPS_REG_ENABLE, 0x3F));
@@ -241,19 +328,18 @@ static void epd_board_poweron(epd_ctrl_state_t* state) {
     };
     epd_board_set_ctrl(state, &mask);
 
-    int tries = 0;
-    while (!((tps_read_register(config_reg.i2c.tps, TPS_REG_PG) & 0xFA) == 0xFA)) {
-        if (tries >= 500) {
-            ESP_LOGE(
-                "epdiy",
-                "Power enable failed! PG status: %X",
-                tps_read_register(config_reg.i2c.tps, TPS_REG_PG)
-            );
-            return;
-        }
-        tries++;
-        vTaskDelay(1);
+    if (!wait_for_tps_rails()) {
+        return;
     }
+    display_power_ready = true;
+
+    ESP_LOGI(
+        "epdiy",
+        "TPS65185 ready: REVID=0x%02X PG=0x%02X VCOM=-%d mV",
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_REVID),
+        (unsigned)tps_read_register(config_reg.i2c.tps, TPS_REG_PG),
+        vcom
+    );
 }
 
 static void epd_board_measure_vcom(epd_ctrl_state_t* state) {
@@ -278,8 +364,7 @@ static void epd_board_measure_vcom(epd_ctrl_state_t* state) {
     };
     epd_board_set_ctrl(state, &mask);
 
-    while (!(pca9555_read_input(config_reg.i2c.pca, 1) & CFG_PIN_PWRGOOD)) {
-    }
+    if (!wait_for_tps_power_good()) return;
     ESP_LOGI("epdiy", "Power rails enabled");
 
     state->ep_sth = true;
@@ -304,16 +389,22 @@ static void epd_board_measure_vcom(epd_ctrl_state_t* state) {
 }
 
 static void epd_board_poweroff(epd_ctrl_state_t* state) {
+    display_power_ready = false;
     epd_ctrl_state_t mask = {
         .ep_stv = true,
         .ep_output_enable = true,
         .ep_mode = true,
     };
-    config_reg.vcom_ctrl = false;
-    config_reg.pwrup = false;
+    // The E0470A01 requires XOE low at least 12 us before VPOS/VNEG are
+    // removed. First force source outputs to GND while the rails are present.
     state->ep_stv = false;
     state->ep_output_enable = false;
     state->ep_mode = false;
+    epd_board_set_ctrl(state, &mask);
+
+    esp_rom_delay_us(20);
+    config_reg.vcom_ctrl = false;
+    config_reg.pwrup = false;
     epd_board_set_ctrl(state, &mask);
     vTaskDelay(1);
     config_reg.wakeup = false;
@@ -322,6 +413,16 @@ static void epd_board_poweroff(epd_ctrl_state_t* state) {
 
 static float epd_board_ambient_temperature() {
     return 20;
+}
+
+bool epd_board_v7_rails_good(void) {
+    const uint8_t port1 = 1, pg_reg = TPS_REG_PG;
+    uint8_t pins, pg;
+    return display_power_ready
+        && i2c_master_transmit_receive(config_reg.i2c.pca, &port1, 1, &pins, 1, 25) == ESP_OK
+        && (pins & CFG_PIN_PWRGOOD)
+        && i2c_master_transmit_receive(config_reg.i2c.tps, &pg_reg, 1, &pg, 1, 25) == ESP_OK
+        && (pg & 0xFA) == 0xFA;
 }
 
 static void set_vcom(int value) {

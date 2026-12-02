@@ -3,6 +3,10 @@
 void epd_lcd_get_stream_stats(int* max_eof_gap_us,int* max_eof_work_us);
 /** @brief 获取已停止扫描的最近一相 LCD 扫描耗时，单位为微秒。 */
 int epd_lcd_get_scan_time_us(void);
+#if FREEINK_E0470_PICKER
+#include <stdint.h>
+uint32_t epd_lcd_scan_started_us(void);
+#endif
 
 #include <driver/gpio.h>
 #include <stdbool.h>
@@ -53,6 +57,12 @@ typedef struct {
 
 // Call between scans, before changing the pixel clock.
 void epd_lcd_set_line_timing(const LcdLineTiming_t* timing);
+// Between scans, apply a new line period at the current pixel clock. Return
+// the actual clock count and optionally save the exact previous configuration.
+int epd_lcd_apply_line_timing(const LcdLineTiming_t* timing, LcdLineTiming_t* previous);
+// Zero restores the waveform's normal pacing. The optional supply check runs
+// in task context after each completed phase, before starting the next.
+void epd_lcd_set_phase_interval(unsigned interval_us, bool (*power_good)(void));
 void epd_lcd_set_prefill_lines(int lines);
 
 typedef bool (*line_cb_func_t)(void*, uint8_t*);

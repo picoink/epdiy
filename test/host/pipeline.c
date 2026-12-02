@@ -62,6 +62,7 @@ void epd_lcd_frame_done_cb(frame_done_func_t cb,void* p){done=cb;done_ctx=p;}
 void epd_lcd_get_stream_stats(int* a,int* b){*a=*b=0;}
 int epd_lcd_get_scan_time_us(void){return last_scan;}
 int64_t epd_lcd_get_spv_start_us(void){return scan_at;}
+uint32_t epd_lcd_scan_started_us(void){return (uint32_t)scan_at;}
 uint32_t epd_lcd_get_pixel_clock_hz(void){return 20000000;}
 static int irq_core=1;
 int epd_lcd_get_irq_core(void){return irq_core;}
@@ -145,6 +146,7 @@ static void* feed_run(void* p){
 }
 uint32_t epd_interlace_4bpp_line_VE(const uint8_t*,const uint8_t*,uint8_t*,uint8_t*,int);
 uint32_t epd_interlace_gl4_line(const uint8_t*,const uint8_t*,uint8_t*,uint8_t*,int);
+static bool lose_supply(void) { return false; }
 int main(void){
  // Independent scalar checks include odd widths, tails and unaligned buffers.
  for (int width=1;width<=1216;++width) {
@@ -220,10 +222,29 @@ int main(void){
   lcd_do_update(&ctx);epd_lcd_abort_frame();
   EpdMetrics m=epd_metrics_get();assert(!atomic_load(&feeder_active));
   assert((ctx.error!=0)==(test_fault!=0));assert(m.faults==(test_fault!=0));
+#if FREEINK_E0470_PICKER
+  if (!test_fault) {
+   assert(m.first_end_us-m.first_start_us>0);
+   assert(m.last_end_us==(uint32_t)scan_at+last_scan);
+   assert(m.last_end_us-m.first_end_us>0);
+  }
+#endif
   if(!test_fault){assert(m.completed==5);assert(m.pixel_clock_hz==20000000);assert(!m.fault_phase && !m.fault_line && !m.fault_thread);assert(atomic_load(&preparations)==(EPD_LCD_FULL_PHASE?6:10));}
   for(int i=0;i<2;++i){assert(atomic_load(&ctx.line_queues[i].current)==atomic_load(&ctx.line_queues[i].last));assert(!atomic_load(&ctx.feed_waiting[i]));}
  }
  }
+ // A supply fault between phases must stop the cycle and release the DMA
+ // buffers. The next cycle uses its own pacing and no stale fault or callback.
+ test_fault=0;ctx.current_frame=0;ctx.error=0;epd_metrics_reset();
+ epd_lcd_set_phase_interval(6500,lose_supply);
+ lcd_do_update(&ctx);epd_lcd_abort_frame();
+ assert(ctx.error==EPD_DRAW_POWER_FAULT && epd_metrics_get().fault_phase==1);
+ assert(!atomic_load(&feeder_active));
+ ctx.current_frame=0;ctx.error=0;epd_metrics_reset();
+ epd_lcd_set_phase_interval(6500,NULL);
+ lcd_do_update(&ctx);epd_lcd_abort_frame();
+ assert(!ctx.error && epd_metrics_get().completed==5 && epd_metrics_get().phase_min_us>=6500);
+ epd_lcd_set_phase_interval(0,NULL);
  if(EPD_LCD_FULL_PHASE)assert(packing_overlap>0);
  // The clear ISR must reuse its reserved row across colors, cropped regions,
  // interrupted scans and missing completion. A per-clear malloc/free fails
